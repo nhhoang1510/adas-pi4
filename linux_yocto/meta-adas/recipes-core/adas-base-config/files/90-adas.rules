@@ -1,0 +1,16 @@
+# meta-adas/recipes-core/adas-base-config/files/90-adas.rules
+
+# LCD SPI framebuffer -> /dev/fb-lcd (piscreen / ili9486 / fbtft)
+SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", \
+    ATTR{name}=="*ili9486*|*piscreen*|*fbtft*|*ili9341*|*fb_*", \
+    SYMLINK+="fb-lcd"
+
+# Touch XPT2046 (driver ads7846) -> /dev/input/touch-lcd
+SUBSYSTEM=="input", KERNEL=="event[0-9]*", \
+    ATTRS{name}=="*ADS7846*|*XPT2046*|*Goodix*|*piscreen*", \
+    SYMLINK+="input/touch-lcd"
+
+# USB Webcams (UVC / Video Class) - Capture stream dau tien -> /dev/adas-cam
+SUBSYSTEM=="video4linux", KERNEL=="video[0-9]*", SUBSYSTEMS=="usb", ATTR{index}=="0", SYMLINK+="adas-cam"
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="0825", ATTR{index}=="0", SYMLINK+="adas-cam"
+

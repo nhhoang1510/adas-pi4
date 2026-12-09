@@ -1,0 +1,21 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/">
+        <file>qml/Main.qml</file>
+        <file>qml/hud_draw.js</file>
+        <file>qml/Ubuntu-B.ttf</file>
+        <file>qml/SevenSegmentDigit.qml</file>
+        <file>qml/SegmentDisplay.qml</file>
+        <file>qml/Telltale.qml</file>
+        <file>qml/PixRect.qml</file>
+        <file>qml/SpeedGauge.qml</file>
+        <file>qml/palette_snap.js</file>
+        <file>qml/DialNumber.qml</file>
+        <file>qml/SetupWizard.qml</file>
+        <file>qml/SettingsPage.qml</file>
+        <file>qml/SnapText.qml</file>
+        <file>qml/TapArea.qml</file>
+        <file>qml/TouchTargets.qml</file>
+        <file>qml/LogoSplash.qml</file>
+    </qresource>
+</RCC>

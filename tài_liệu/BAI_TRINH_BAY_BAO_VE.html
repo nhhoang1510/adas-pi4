@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Bài trình bày bảo vệ đồ án ADAS</title>
+<style>
+  body { font-family: "DejaVu Sans", Arial, sans-serif; max-width: 860px; margin: 32px auto; padding: 0 20px; line-height: 1.6; color: #1c1c1c; }
+  h1 { font-size: 26px; border-bottom: 2px solid #1c1c1c; padding-bottom: 8px; }
+  h2 { font-size: 20px; margin-top: 34px; border-bottom: 1px solid #bbb; padding-bottom: 4px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+  th, td { border: 1px solid #999; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  code { background: #f0f0f0; padding: 1px 4px; }
+  blockquote { border-left: 4px solid #888; margin: 12px 0; padding: 4px 14px; background: #f7f7f7; }
+  .note { color: #555; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<h1>Bài trình bày bảo vệ đồ án: hệ thống hỗ trợ lái xe (ADAS) một camera trên Raspberry Pi 4</h1>
+<p class="note">Soạn ngày 05/12/2026, theo code hiện tại và tài liệu <code>BAN_CHAT_KY_THUAT.md</code>. Viết ở ngôi thứ nhất để đọc thành lời. Không bài nào khiến hội đồng hết câu hỏi; cách chắc nhất là tự nêu giới hạn trước khi bị hỏi, nên phần 5 và 7 là phần quan trọng nhất.</p>
+
+<h2>1. Mở đầu: bài toán và phạm vi</h2>
+<blockquote>Thưa hội đồng, đồ án của em là hệ thống hỗ trợ lái xe (ADAS) dùng <b>một camera</b> chạy trên <b>Raspberry Pi 4</b>, hiển thị trên màn HUD 3,5 inch. Hệ thống làm bốn việc: cảnh báo lệch làn (LDW), cảnh báo va chạm phía trước (FCW), đo khoảng cách xe trước, và đọc biển báo tốc độ. Đây là hệ thống <b>cảnh báo</b>, không can thiệp phanh hay lái.</blockquote>
+
+<h2>2. Ràng buộc gốc quyết định mọi thiết kế</h2>
+<ul>
+  <li><b>Phần cứng:</b> 4 nhân Cortex-A72, không có NPU, GPU không chạy được suy luận, màn nối qua SPI nên GPU cũng không vẽ được giao diện.</li>
+  <li><b>Thời gian:</b> ở 30 khung/giây, mỗi khung có 33 ms. Đo trên Pi: mạng phát hiện xe mất 85 ms/lần, mạng biển báo 324 ms/lần (đã lượng tử hoá INT8).</li>
+</ul>
+<p>Từ đó có ba nguyên tắc:</p>
+<ol>
+  <li>Không chạy mọi thứ ở mọi khung: phần rẻ chạy mỗi khung, phần đắt chạy thưa, khoảng trống lấp bằng dự đoán.</li>
+  <li>Mỗi pixel đưa vào mạng nơ-ron phải đáng giá.</li>
+  <li>Việc gì giải được bằng hình học thì không dùng mạng nơ-ron. Mạng chỉ trả lời "đây là xe", "đây là biển 60".</li>
+</ol>
+
+<h2>3. Kiến trúc tổng thể</h2>
+<table>
+  <tr><th>Nhân CPU</th><th>Việc</th><th>Nhịp</th></tr>
+  <tr><td>0</td><td>Giao diện Qt, giải mã camera</td><td>20–30 Hz</td></tr>
+  <tr><td>1</td><td>Đường nhanh: vạch làn, theo vết, FCW</td><td>mỗi khung</td></tr>
+  <tr><td>2</td><td>Phát hiện xe (NanoDet)</td><td>4–8 Hz</td></tr>
+  <tr><td>0 + 3</td><td>Biển báo</td><td>khoảng 1–1,5 Hz</td></tr>
+</table>
+<p>Em ghim từng luồng vào nhân cố định vì đã đo được: hai mạng dùng chung một nhân làm nhân đó bận 98% và cả hai cùng chậm.</p>
+
+<h2>4. Từng khối và lý do chọn</h2>
+
+<p><b>Hình học camera.</b> Một camera chỉ cho hướng tia sáng, không cho độ sâu. Em cắt tia với mặt đường phẳng: <code>z = f·h / (v − v_chân_trời)</code>. Sai số tăng theo bình phương khoảng cách: lệch 1 px ở 10 m sai 0,16 m, ở 60 m sai 5,8 m. Vì vậy vị trí ngang ở gần (LDW) chính xác hơn khoảng cách xa (FCW); đây là đặc tính của camera đơn.</p>
+
+<p><b>Hiệu chỉnh tự động.</b> Chân trời lấy từ hai nguồn độc lập: điểm tụ của vạch làn, và hồi quy đáy xe theo bề rộng xe. Lấy trung vị của hàng trăm mẫu, chỉ thu khi chạy ≥ 30 km/h trên đường thẳng.</p>
+
+<p><b>Vạch làn: thị giác cổ điển, không dùng mạng.</b> Em đã thử YOLOPv2 và TwinLiteNet rồi bỏ: tốn trọn một nhân mà chỉ 6–15 Hz, và khi hỏng thì hỏng hoàn toàn không báo trước. Cách hiện tại:</p>
+<ul>
+  <li>Lọc "đỉnh sáng tương đối": điểm phải sáng hơn cả hai bên, với khoảng so sánh theo bề rộng vạch ở từng hàng. Bền với bóng râm hơn ngưỡng tuyệt đối hay Canny.</li>
+  <li>Chuyển sang ảnh nhìn từ trên xuống (BEV) để vạch song song và mọi ngưỡng tính bằng mét.</li>
+  <li>Khớp đường bậc hai bằng Tukey IRLS, hai vạch dùng chung hướng và độ cong.</li>
+  <li>Lọc Kalman, với nhiễu đo lấy từ hiệp phương sai của chính phép khớp.</li>
+</ul>
+
+<p><b>LDW.</b> Tính khoảng hở bánh xe – vạch theo mét. Cảnh báo theo sự kiện chứ không theo trạng thái, vì dữ liệu thật cho thấy tài xế chạy đè vạch đứt hàng phút; báo liên tục thì người dùng sẽ tắt.</p>
+
+<p><b>Phát hiện xe.</b> NanoDet-Plus-m 320 px (khoảng 0,9 GFLOPs so với 8,7 của YOLOv8n ở 640). Hai kỹ thuật riêng:</p>
+<ul>
+  <li>Ô nhìn xa: đặt dải đường quanh điểm tụ ở độ phân giải gốc vào vùng đệm bỏ không của letterbox. Xe ở 60 m từ 7 px lên 14 px, chi phí suy luận không đổi.</li>
+  <li>Lượng tử hoá INT8 tĩnh, theo kênh, hiệu chỉnh trên ảnh dashcam thật: 151 → 85 ms, AP50 0,466 → 0,465.</li>
+</ul>
+
+<p><b>Theo vết và bù trễ.</b> Tracker kiểu SORT với Kalman 8 chiều. Kết quả mạng thuộc về khung cách đó 0,2 s, nên em dùng optical flow Lucas-Kanade mang hộp về hiện tại. IoU trung bình trên clip cao tốc tăng từ 0,57 lên 0,67–0,68.</p>
+
+<p><b>Khoảng cách.</b> Hai phép đo độc lập (theo bề rộng xe, theo điểm chạm đất), trộn theo nghịch đảo phương sai. Khoảng cách hiển thị và FCW tính từ <b>đầu xe</b> chứ không từ camera, nhờ thông số người dùng nhập trên màn cảm ứng (khoảng cách camera → đầu xe, bề rộng xe).</p>
+
+<p><b>FCW.</b> Mức 1: đang chạy và ≤ 18 m, hoặc thời gian bám đuôi &lt; 0,8 s khi có tốc độ OBD. Mức 2: ≤ 10 m. Em không dùng TTC tính từ đạo hàm khoảng cách vì nó nhiễu và đến muộn hơn 1 giây.</p>
+
+<p><b>Biển báo.</b> Tách hai mạng: bộ phát hiện biển, và bộ đọc số trên ảnh xám 32×32 huấn luyện bằng dữ liệu tổng hợp theo mẫu QCVN 41:2019. Kết quả bỏ phiếu theo từng biển được bám, có trọng số theo kích thước; chỉ hiện khi đủ phiếu và gấp đôi giá trị đứng nhì.</p>
+
+<p><b>Hệ điều hành và độ tin cậy.</b> Yocto thay vì Raspberry Pi OS để image tái tạo được, khởi động nhanh, chỉ chứa thứ cần. Ba lớp an toàn: watchdog của systemd (chỉ được nuôi khi vòng xử lý khoẻ), tự khởi động lại, và watchdog phần cứng.</p>
+
+<p><b>Giao diện.</b> Qt QML vẽ phần mềm thẳng vào framebuffer. Trình tự khởi động: logo → trang gắn camera → trang thông số xe → màn HUD.</p>
+
+<h2>5. Giới hạn em tự nêu</h2>
+<table>
+  <tr><th>Giới hạn</th><th>Nguyên nhân</th><th>Hướng xử lý</th></tr>
+  <tr><td>Khoảng cách xa nhiễu ±10–40%</td><td>Một camera, xe chồng chềnh</td><td>Vật lý của cảm biến</td></tr>
+  <tr><td>Thang đo dựa trên giả định xe rộng 1,8 m</td><td>Một camera không quan sát được thang đo</td><td>Hiệu chỉnh bằng tốc độ OBD: code đã có, chưa chạy trên đường thật</td></tr>
+  <tr><td>FCW với vật đứng yên chỉ đủ dưới khoảng 75 km/h</td><td>Tầm phát hiện 60 m, trễ 0,5 s</td><td>TTC từ tốc độ phình to của hộp</td></tr>
+  <tr><td>Xe mới xuất hiện cần 0,4–0,6 s</td><td>Mạng chạy 4–5 Hz</td><td>Ngân sách CPU</td></tr>
+  <tr><td>Biển chỉ đọc được trong 0,7–1,2 s</td><td>Thiếu pixel</td><td>Chụp 720p, cắt biển từ ảnh gốc</td></tr>
+  <tr><td>Làn hỏng khi dốc hoặc mất vạch</td><td>Giả định đường phẳng</td><td>Khi đó giữ làn cũ và không cảnh báo</td></tr>
+</table>
+
+<h2>6. Câu hỏi hội đồng hay hỏi và câu trả lời</h2>
+<table>
+  <tr><th>Câu hỏi</th><th>Trả lời</th></tr>
+  <tr><td>Sao không dùng YOLO?</td><td>Nặng gấp nhiều lần; trên Pi không còn chỗ cho làn và biển báo.</td></tr>
+  <tr><td>Sao làn không dùng deep learning?</td><td>Đã thử hai mạng, bỏ vì chi phí và kiểu hỏng; vạch sơn mô tả được bằng công thức.</td></tr>
+  <tr><td>Một camera sao đo được mét?</td><td>Nhờ giả định mặt đường phẳng và chiều cao camera; nêu luôn sai số tăng theo bình phương khoảng cách.</td></tr>
+  <tr><td>Độ chính xác khoảng cách bao nhiêu?</td><td>Trả lời thật: chưa có dữ liệu đối chứng bằng thước laser hay GPS; các con số hiện là tính từ hình học, không phải đo.</td></tr>
+  <tr><td>Cảnh báo ở 18 m có kịp không?</td><td>Trong phố thì kịp (30 km/h cần 13 m); ở 72 km/h cần 49 m nên không kịp với xe đứng yên. Đây là phạm vi sử dụng em công bố.</td></tr>
+  <tr><td>Ban đêm, trời mưa?</td><td>Có ngưỡng ngày/đêm riêng cho phát hiện xe; mưa to và mất vạch là ngoài phạm vi.</td></tr>
+</table>
+
+<h2>7. Việc cần làm trước ngày bảo vệ</h2>
+<p>Ba điểm sau hội đồng hỏi là lộ, nên xử lý hoặc chuẩn bị câu trả lời:</p>
+<ol>
+  <li><b>Chưa có số liệu đối chứng trên đường thật</b> (khoảng cách, tỷ lệ cảnh báo đúng/sai). Chỉ cần một buổi chạy có OBD và vài đoạn đo bằng thước là đủ một bảng kết quả.</li>
+  <li><b>Một số phần mới chưa đo trên Pi:</b> chụp 720p cho biển báo và runtime ncnn mới có số trên laptop (theo ghi chú cuối tháng 11; nếu đã đo sau đó thì cập nhật lại).</li>
+  <li><b>Mạng biển báo đang trong kế hoạch thay</b> (YOLO11n mất 324 ms/lần trên Pi). Cần chốt bản nào đem bảo vệ.</li>
+</ol>
+
+</body>
+</html>
